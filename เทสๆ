@@ -1,0 +1,432 @@
+-- Uranus HUB V16: Triple-Check Legit Airdrop & Anti-AFK (Custom Discord Alert + Pathfinding ESP + Auto-Walk)
+local WebhookURL = "https://discord.com/api/webhooks/1529455985226158130/w4hDKF0aGenqEc-yfTooVd9D4WvDV5kPPzSZsA6UWO09Q2_AE8cstedEScuDCCnk3k4Z"
+local DiscordInvite = "https://discord.gg/K4d9q7Fae"
+local LocalPlayer = game.Players.LocalPlayer
+
+local NotificationEnabled = true
+local AntiAFKEnabled = true
+local ESPEnabled = true
+local AutoWalkEnabled = false
+
+-- Whitelist system to record objects and notify only "once per item" to prevent spam
+local NotifiedAirdrops = {}
+
+local function getServerID()
+    return game.JobId ~= "" and game.JobId or "Private Server / JobId Not Found"
+end
+
+-- ====================================================================
+-- ⚡ Function to send data to Discord with separate status formatting
+-- ====================================================================
+local function sendNotification(title, isAirdrop)
+    if not NotificationEnabled and isAirdrop then return end
+    
+    local jobId = getServerID()
+    local robloxJoinLink = "https://www.roblox.com/games/start?placeId=" .. tostring(game.PlaceId) .. "&instanceId=" .. jobId
+    local colorCode = isAirdrop and 16515840 or 65535
+    
+    local descriptionText = ""
+    local mentionContent = nil
+
+    if isAirdrop then
+        mentionContent = "@everyone 🚨 **Radar Target Locked! 100% Legit Airdrop Detected!**"
+        descriptionText = string.format(
+            "🧑‍🦱 **1. Player Name:** `%s`\n" ..
+            "🪪 **2. Player ID:** `%d`\n" ..
+            "⚠️ **3. Status:** `Airdrop Has Landed`\n" ..
+            "📇 **4. Server ID:**\n```%s```\n" ..
+            "📱 **5. Quick Join Link:** [Click Here to Join Server](%s)",
+            LocalPlayer.Name,
+            LocalPlayer.UserId,
+            jobId,
+            robloxJoinLink
+        )
+    else
+        descriptionText = string.format(
+            "👤 **Script Execution Detected**\n\n" ..
+            "🧑‍🦱 **Player Name:** `%s`\n" ..
+            "🪪 **Player ID:** `%d`\n" ..
+            "⚙️ **Script Status:** Standby, scanning for airdrops...",
+            LocalPlayer.Name,
+            LocalPlayer.UserId
+        )
+    end
+    
+    local data = {
+        ["content"] = mentionContent,
+        ["embeds"] = {{
+            ["title"] = title,
+            ["description"] = descriptionText,
+            ["color"] = colorCode,
+            ["footer"] = {
+                ["text"] = "🪐 Uranus HUB • V16 Custom Alert"
+            },
+            ["timestamp"] = DateTime.now():ToIsoDate()
+        }}
+    }
+    
+    local httpRequestFunc = syn and syn.request or http_request or request or fluxus and fluxus.request or http and http.request
+    if httpRequestFunc then
+        pcall(function()
+            httpRequestFunc({
+                Url = WebhookURL,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = game:GetService("HttpService"):JSONEncode(data)
+            })
+        end)
+    end
+end
+
+-- ====================================================================
+-- 🧭 ระบบคำนวณเส้นทางหลบสิ่งกีดขวาง + สร้างเส้นทางสีฟ้า (Pathfinding + Blue Line)
+-- ====================================================================
+local function visualizePathAndWalk(targetPosition)
+    local character = LocalPlayer.Character
+    if not character then return end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local rootPart = character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or not rootPart then return end
+
+    local PathfindingService = game:GetService("PathfindingService")
+    local path = PathfindingService:CreatePath({
+        AgentRadius = 2,
+        AgentHeight = 5,
+        AgentCanJump = true,
+        WaypointSpacing = 4
+    })
+
+    local success, errorMessage = pcall(function()
+        path:ComputeAsync(rootPart.Position, targetPosition)
+    end)
+
+    if success and path.Status == Enum.PathStatus.Success then
+        local waypoints = path:GetWaypoints()
+        
+        -- ลบเส้นทางเก่า (ถ้ามี) ทิ้งก่อนสร้างใหม่
+        local oldFolder = Workspace:FindFirstChild("UranusPathFolder")
+        if oldFolder then oldFolder:Destroy() end
+
+        local pathFolder = Instance.new("Folder")
+        pathFolder.Name = "UranusPathFolder"
+        pathFolder.Parent = Workspace
+
+        -- สร้างลูกศร/เส้นทางสีฟ้าโชว์บนพื้น
+        for i, waypoint in ipairs(waypoints) do
+            local part = Instance.new("Part")
+            part.Size = Vector3.new(0.8, 0.2, 0.8)
+            part.Position = waypoint.Position + Vector3.new(0, 0.1, 0)
+            part.Anchored = true
+            part.CanCollide = false
+            part.Material = Enum.Material.Neon
+            part.Color = Color3.fromRGB(0, 160, 255) -- สีฟ้า
+            part.Shape = Enum.PartType.Ball
+            part.Parent = pathFolder
+
+            -- เชื่อมเส้นทางด้วย Beam หรือ Part บางๆ ระหว่างจุด (เพื่อให้เป็นเส้นยาวต่อเนื่อง)
+            if i < #waypoints then
+                local nextWaypoint = waypoints[i + 1]
+                local distance = (waypoint.Position - nextWaypoint.Position).Magnitude
+                local linePart = Instance.new("Part")
+                linePart.Size = Vector3.new(0.4, 0.2, distance)
+                linePart.CFrame = CFrame.new(waypoint.Position, nextWaypoint.Position) * CFrame.new(0, 0.1, -distance / 2)
+                linePart.Anchored = true
+                linePart.CanCollide = false
+                linePart.Material = Enum.Material.Neon
+                linePart.Color = Color3.fromRGB(0, 160, 255) -- เส้นสีฟ้าเชื่อมจุด
+                linePart.Parent = pathFolder
+            end
+        end
+
+        -- ระบบเดินตามเส้นทางที่คำนวณหลบสิ่งกีดขวางแล้ว
+        task.spawn(function()
+            for _, waypoint in ipairs(waypoints) do
+                if not AutoWalkEnabled then break end
+                humanoid:MoveTo(waypoint.Position)
+                if waypoint.Action == Enum.PathWaypointAction.Jump then
+                    humanoid.Jump = true
+                end
+                
+                -- รอจนกว่าตัวละครจะเดินไปถึงจุด waypoint นั้นๆ
+                local reached = false
+                local conn
+                conn = humanoid.MoveToFinished:Connect(function(isReached)
+                    reached = true
+                    if conn then conn:Disconnect() end
+                end)
+                
+                -- Timeout เผื่อตัวละครติดซอกมุม
+                local startTime = tick()
+                while not reached and tick() - startTime < 3 do
+                    if not AutoWalkEnabled then break end
+                    task.wait(0.1)
+                end
+                if conn then conn:Disconnect() end
+            end
+
+            -- เมื่อเดินถึงเป้าหมายแล้ว ให้ลบเส้นทางสีฟ้าทิ้ง
+            if pathFolder then pathFolder:Destroy() end
+        end)
+    else
+        -- กรณีคำนวณผ่าน Pathfinding ไม่สำเร็จ ให้ใช้การเดินตรงสำรอง
+        humanoid:MoveTo(targetPosition)
+    end
+end
+
+-- ====================================================================
+-- 👀 ระบบ ESP มองระยะแอร์ดรอป
+-- ====================================================================
+local function createESP(targetPart)
+    if not targetPart then return end
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "UranusAirdropESP"
+    billboard.Size = UDim2.new(0, 200, 0, 50)
+    billboard.StudsOffset = Vector3.new(0, 3, 0)
+    billboard.AlwaysOnTop = true
+    billboard.Parent = targetPart
+
+    local textLabel = Instance.new("TextLabel")
+    textLabel.Size = UDim2.new(1, 0, 1, 0)
+    textLabel.BackgroundTransparency = 1
+    textLabel.TextColor3 = Color3.fromRGB(255, 120, 0)
+    textLabel.TextStrokeTransparency = 0
+    textLabel.TextSize = 14
+    textLabel.Font = Enum.Font.GothamBold
+    textLabel.Parent = billboard
+
+    task.spawn(function()
+        while billboard and billboard.Parent and targetPart and targetPart.Parent do
+            local character = LocalPlayer.Character
+            if character and character:FindFirstChild("HumanoidRootPart") then
+                local distance = math.floor((character.HumanoidRootPart.Position - targetPart.Position).Magnitude)
+                textLabel.Text = string.format("🎁 AIRDROP\n[ %dm ]", distance)
+            end
+            task.wait(0.5)
+        end
+        billboard:Destroy()
+    end)
+end
+
+-- ====================================================================
+-- 🎨 Main Control UI
+-- ====================================================================
+
+task.defer(function()
+    local TargetParent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+    
+    if TargetParent:FindFirstChild("UranusHubV16") then
+        TargetParent.UranusHubV16:Destroy()
+    end
+
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "UranusHubV16"
+    ScreenGui.Parent = TargetParent
+    ScreenGui.ResetOnSpawn = false
+
+    local MainFrame = Instance.new("Frame")
+    MainFrame.Size = UDim2.new(0, 330, 0, 370)
+    MainFrame.Position = UDim2.new(0.5, -165, 0.4, -185)
+    MainFrame.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+    MainFrame.BorderSizePixel = 0
+    MainFrame.Active = true MainFrame.Draggable = true
+    MainFrame.Parent = ScreenGui
+
+    Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 14)
+    local UIStroke = Instance.new("UIStroke", MainFrame)
+    UIStroke.Color = Color3.fromRGB(0, 230, 255) UIStroke.Thickness = 2.5
+
+    local Title = Instance.new("TextLabel", MainFrame)
+    Title.Size = UDim2.new(1, 0, 0, 40)
+    Title.BackgroundTransparency = 1
+    Title.Text = "🪐 URANUS HUB • V16 LEGIT"
+    Title.TextColor3 = Color3.fromRGB(255, 255, 255) Title.TextSize = 18 Title.Font = Enum.Font.GothamBold
+
+    local StatusLabel = Instance.new("TextLabel", MainFrame)
+    StatusLabel.Size = UDim2.new(0, 280, 0, 35)
+    StatusLabel.Position = UDim2.new(0.5, -140, 0, 45)
+    StatusLabel.BackgroundColor3 = Color3.fromRGB(22, 22, 30)
+    StatusLabel.Text = "🔒 Pathfinding + Obstacle Avoidance"
+    StatusLabel.TextColor3 = Color3.fromRGB(0, 230, 255) StatusLabel.TextSize = 10 StatusLabel.Font = Enum.Font.GothamSemibold
+    Instance.new("UICorner", StatusLabel).CornerRadius = UDim.new(0, 8)
+
+    local ToggleBtn = Instance.new("TextButton", MainFrame)
+    ToggleBtn.Size = UDim2.new(0, 280, 0, 38)
+    ToggleBtn.Position = UDim2.new(0.5, -140, 0, 90)
+    ToggleBtn.BackgroundColor3 = Color3.fromRGB(46, 204, 113)
+    ToggleBtn.Text = "🟢 Discord Alert: ENABLED"
+    ToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255) ToggleBtn.TextSize = 13 ToggleBtn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 8)
+
+    local ESPBtn = Instance.new("TextButton", MainFrame)
+    ESPBtn.Size = UDim2.new(0, 280, 0, 38)
+    ESPBtn.Position = UDim2.new(0.5, -140, 0, 135)
+    ESPBtn.BackgroundColor3 = Color3.fromRGB(46, 204, 113)
+    ESPBtn.Text = "👁️ Airdrop ESP: ENABLED"
+    ESPBtn.TextColor3 = Color3.fromRGB(255, 255, 255) ESPBtn.TextSize = 13 ESPBtn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", ESPBtn).CornerRadius = UDim.new(0, 8)
+
+    local AutoWalkBtn = Instance.new("TextButton", MainFrame)
+    AutoWalkBtn.Size = UDim2.new(0, 280, 0, 38)
+    AutoWalkBtn.Position = UDim2.new(0.5, -140, 0, 180)
+    AutoWalkBtn.BackgroundColor3 = Color3.fromRGB(192, 41, 43)
+    AutoWalkBtn.Text = "🤖 Auto-Walk + Blue Line: DISABLED"
+    AutoWalkBtn.TextColor3 = Color3.fromRGB(255, 255, 255) AutoWalkBtn.TextSize = 12 AutoWalkBtn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", AutoWalkBtn).CornerRadius = UDim.new(0, 8)
+
+    local DiscordBtn = Instance.new("TextButton", MainFrame)
+    DiscordBtn.Size = UDim2.new(0, 280, 0, 38)
+    DiscordBtn.Position = UDim2.new(0.5, -140, 0, 225)
+    DiscordBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+    DiscordBtn.Text = "🔗 Copy Discord Invite"
+    DiscordBtn.TextColor3 = Color3.fromRGB(255, 255, 255) DiscordBtn.TextSize = 13 DiscordBtn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", DiscordBtn).CornerRadius = UDim.new(0, 8)
+
+    local ToggleIcon = Instance.new("TextButton")
+    ToggleIcon.Name = "UranusToggleIcon"
+    ToggleIcon.Size = UDim2.new(0, 50, 0, 50)
+    ToggleIcon.Position = UDim2.new(1, -70, 0, 20)
+    ToggleIcon.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+    ToggleIcon.Text = "📱"
+    ToggleIcon.TextColor3 = Color3.fromRGB(255, 255, 255)
+    ToggleIcon.TextSize = 24
+    ToggleIcon.Parent = ScreenGui
+
+    local IconStroke = Instance.new("UIStroke", ToggleIcon)
+    IconStroke.Color = Color3.fromRGB(0, 230, 255)
+    IconStroke.Thickness = 1.5
+    Instance.new("UICorner", ToggleIcon).CornerRadius = UDim.new(0, 10)
+
+    local IsVisible = true
+    local function ToggleUI()
+        IsVisible = not IsVisible
+        MainFrame.Visible = IsVisible
+        ToggleIcon.Text = IsVisible and "📱" or "📵"
+    end
+
+    ToggleIcon.MouseButton1Click:Connect(ToggleUI)
+    
+    ToggleBtn.MouseButton1Click:Connect(function()
+        NotificationEnabled = not NotificationEnabled
+        ToggleBtn.BackgroundColor3 = NotificationEnabled and Color3.fromRGB(46, 204, 113) or Color3.fromRGB(192, 41, 43)
+        ToggleBtn.Text = NotificationEnabled and "🟢 Discord Alert: ENABLED" or "🔴 Discord Alert: DISABLED"
+    end)
+
+    ESPBtn.MouseButton1Click:Connect(function()
+        ESPEnabled = not ESPEnabled
+        ESPBtn.BackgroundColor3 = ESPEnabled and Color3.fromRGB(46, 204, 113) or Color3.fromRGB(192, 41, 43)
+        ESPBtn.Text = ESPEnabled and "👁️ Airdrop ESP: ENABLED" or "👁️ Airdrop ESP: DISABLED"
+    end)
+
+    AutoWalkBtn.MouseButton1Click:Connect(function()
+        AutoWalkEnabled = not AutoWalkEnabled
+        AutoWalkBtn.BackgroundColor3 = AutoWalkEnabled and Color3.fromRGB(46, 204, 113) or Color3.fromRGB(192, 41, 43)
+        AutoWalkBtn.Text = AutoWalkEnabled and "🤖 Auto-Walk + Blue Line: ENABLED" or "🤖 Auto-Walk + Blue Line: DISABLED"
+        
+        -- ถ้ากดปิด ให้ลบเส้นทางสีฟ้าทิ้งทันที
+        if not AutoWalkEnabled then
+            local oldFolder = Workspace:FindFirstChild("UranusPathFolder")
+            if oldFolder then oldFolder:Destroy() end
+        end
+    end)
+
+    DiscordBtn.MouseButton1Click:Connect(function()
+        if setclipboard then setclipboard(DiscordInvite) DiscordBtn.Text = "✅ Copied Link!" else DiscordBtn.Text = "❌ Not Support" end
+        task.wait(2) DiscordBtn.Text = "🔗 Copy Discord Invite"
+    end)
+
+    _G.StrictVerifyAirdrop = function(rootModel)
+        if not rootModel or NotifiedAirdrops[rootModel] then return end
+        
+        local hasLegitName = false
+        local hasRedSmoke = false
+        local hasCrossMark = false
+        
+        local modelName = string.lower(rootModel.Name)
+        
+        if string.find(modelName, "airdrop") or string.find(modelName, "flare") or string.find(modelName, "signal") or string.find(modelName, "drop") then
+            hasLegitName = true
+        end
+        
+        pcall(function()
+            for _, child in pairs(rootModel:GetDescendants()) do
+                if child:IsA("ParticleEmitter") or child:IsA("Smoke") then
+                    local childName = string.lower(child.Name)
+                    if string.find(childName, "red") or string.find(childName, "smoke") or string.find(childName, "flare") then
+                        hasRedSmoke = true
+                    elseif child:IsA("ParticleEmitter") and child.Color then
+                        local kp = child.Color.Keypoints[1]
+                        if kp and kp.Value.R > 0.7 and kp.Value.G < 0.4 then
+                            hasRedSmoke = true
+                        end
+                    end
+                end
+                
+                if child:IsA("Decal") or child:IsA("Texture") or child:IsA("BillboardGui") or child:IsA("BasePart") then
+                    local childName = string.lower(child.Name)
+                    if string.find(childName, "cross") or string.find(childName, "mark") or string.find(childName, "target") or string.find(childName, "x") then
+                        hasCrossMark = true
+                    end
+                end
+            end
+        end)
+        
+        if hasLegitName and hasRedSmoke and hasCrossMark then
+            NotifiedAirdrops[rootModel] = true
+            
+            pcall(function()
+                StatusLabel.Text = "🎁 [DETECTED] Real Airdrop Arrived!"
+                StatusLabel.TextColor3 = Color3.fromRGB(255, 120, 0)
+            end)
+            
+            if ESPEnabled then
+                local primaryPart = rootModel:IsA("Model") and (rootModel.PrimaryPart or rootModel:FindFirstChildWhichIsA("BasePart")) or rootModel
+                if primaryPart then
+                    createESP(primaryPart)
+                end
+            end
+
+            if AutoWalkEnabled then
+                local primaryPart = rootModel:IsA("Model") and (rootModel.PrimaryPart or rootModel:FindFirstChildWhichIsA("BasePart")) or rootModel
+                if primaryPart then
+                    task.spawn(function()
+                        visualizePathAndWaypoints(primaryPart.Position) -- ใช้ระบบสร้างเส้นทางสีฟ้าและหลบสิ่งกีดขวาง
+                    end)
+                end
+            end
+            
+            sendNotification("🚨 TRUE AIRDROP CONFIRMED 100% 🚨", true)
+            
+            task.delay(10, function()
+                pcall(function()
+                    StatusLabel.Text = "🔒 Pathfinding + Obstacle Avoidance"
+                    StatusLabel.TextColor3 = Color3.fromRGB(0, 230, 255)
+                end)
+            end)
+        end
+    end
+end)
+
+game:GetService("Workspace").DescendantAdded:Connect(function(newDescendant)
+    if newDescendant:IsA("Model") or newDescendant:IsA("Folder") or newDescendant:IsA("BasePart") then
+        task.defer(function()
+            if _G.StrictVerifyAirdrop then
+                _G.StrictVerifyAirdrop(newDescendant)
+            end
+        end)
+    end
+end)
+
+task.spawn(function()
+    local VirtualUser = game:GetService("VirtualUser")
+    LocalPlayer.Idled:Connect(function()
+        if AntiAFKEnabled then
+            pcall(function()
+                VirtualUser:Button2Down(Vector2.new(0, 0), game.Workspace.CurrentCamera.CFrame)
+                task.wait(0.5)
+                VirtualUser:Button2Up(Vector2.new(0, 0), game.Workspace.CurrentCamera.CFrame)
+            end)
+        end
+    end)
+end)
+
+sendNotification("🪐 Uranus HUB V16 - Active Log", false)
