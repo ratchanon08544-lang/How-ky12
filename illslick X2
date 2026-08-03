@@ -1,0 +1,467 @@
+-- Uranus HUB V17: Dark Purple UI + Custom Speed & Pathfinding Blue Route
+local WebhookURL = "https://discord.com/api/webhooks/1529455985226158130/w4hDKF0aGenqEc-yfTooVd9D4WvDV5kPPzSZsA6UWO09Q2_AE8cstedEScuDCCnk3k4Z"
+local DiscordInvite = "https://discord.gg/K4d9q7Fae"
+local LocalPlayer = game.Players.LocalPlayer
+local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
+
+local NotificationEnabled = true
+local AntiAFKEnabled = true
+local ESPEnabled = true
+local AutoWalkEnabled = false
+local CustomWalkSpeed = 16 -- ค่าความเร็วเริ่มต้น (มาตรฐาน Roblox)
+
+local NotifiedAirdrops = {}
+local ActiveESPBoxes = {}
+local CurrentTargetPosition = nil
+
+local function getServerID()
+    return game.JobId ~= "" and game.JobId or "Private Server / JobId Not Found"
+end
+
+-- ====================================================================
+-- ⚡ ฟังก์ชันส่งแจ้งเตือน Discord
+-- ====================================================================
+local function sendNotification(title, isAirdrop)
+    if not NotificationEnabled and isAirdrop then return end
+    
+    local jobId = getServerID()
+    local robloxJoinLink = "https://www.roblox.com/games/start?placeId=" .. tostring(game.PlaceId) .. "&instanceId=" .. jobId
+    local colorCode = isAirdrop and 16515840 or 65535
+    
+    local descriptionText = ""
+    local mentionContent = nil
+
+    if isAirdrop then
+        mentionContent = "@everyone 🚨 **Radar Target Locked! 100% Legit Airdrop Detected!**"
+        descriptionText = string.format(
+            "🧑‍🦱 **1. Player Name:** `%s`\n" ..
+            "🪪 **2. Player ID:** `%d`\n" ..
+            "⚠️ **3. Status:** `Airdrop Has Landed`\n" ..
+            "📇 **4. Server ID:**\n```%s```\n" ..
+            "📱 **5. Quick Join Link:** [Click Here to Join Server](%s)",
+            LocalPlayer.Name,
+            LocalPlayer.UserId,
+            jobId,
+            robloxJoinLink
+        )
+    else
+        descriptionText = string.format(
+            "👤 **Script Execution Detected**\n\n" ..
+            "🧑‍🦱 **Player Name:** `%s`\n" ..
+            "🪪 **Player ID:** `%d`\n" ..
+            "⚙️ **Script Status:** Standby, scanning for airdrops...",
+            LocalPlayer.Name,
+            LocalPlayer.UserId
+        )
+    end
+    
+    local data = {
+        ["content"] = mentionContent,
+        ["embeds"] = {{
+            ["title"] = title,
+            ["description"] = descriptionText,
+            ["color"] = colorCode,
+            ["footer"] = {
+                ["text"] = "🪐 Uranus HUB • V17 Dark Purple Edition"
+            },
+            ["timestamp"] = DateTime.now():ToIsoDate()
+        }}
+    }
+    
+    local httpRequestFunc = syn and syn.request or http_request or request or fluxus and fluxus.request or http and http.request
+    if httpRequestFunc then
+        pcall(function()
+            httpRequestFunc({
+                Url = WebhookURL,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = game:GetService("HttpService"):JSONEncode(data)
+            })
+        end)
+    end
+end
+
+-- ====================================================================
+-- 🧭 ระบบเดินตามแท่งเส้นสีฟ้า พร้อมปรับความเร็วตามที่ผู้ใช้กำหนด
+-- ====================================================================
+local function moveToDestinationSmoothly(destinationPos)
+    local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local rootPart = character:FindFirstChild("HumanoidRootPart")
+    
+    if not humanoid or not rootPart then return end
+
+    -- บังคับเปลี่ยนความเร็วตามที่ผู้ใช้พิมพ์ตั้งไว้
+    humanoid.WalkSpeed = CustomWalkSpeed
+
+    local path = PathfindingService:CreatePath({
+        AgentRadius = 2,
+        AgentHeight = 5,
+        AgentCanJump = true,
+        WaypointSpacing = 3,
+    })
+
+    local success, errorMessage = pcall(function()
+        path:ComputeAsync(rootPart.Position, destinationPos + Vector3.new(0, 2, 0))
+    end)
+
+    if success and path.Status == Enum.PathStatus.Success then
+        local waypoints = path:GetWaypoints()
+
+        local oldFolder = Workspace:FindFirstChild("UranusPathFolder")
+        if oldFolder then oldFolder:Destroy() end
+
+        local pathFolder = Instance.new("Folder")
+        pathFolder.Name = "UranusPathFolder"
+        pathFolder.Parent = Workspace
+
+        for i, waypoint in ipairs(waypoints) do
+            local dotPart = Instance.new("Part")
+            dotPart.Size = Vector3.new(0.8, 0.2, 0.8)
+            dotPart.Position = waypoint.Position + Vector3.new(0, 0.2, 0)
+            dotPart.Anchored = true
+            dotPart.CanCollide = false
+            dotPart.Material = Enum.Material.Neon
+            dotPart.Color = Color3.fromRGB(170, 0, 255) -- เปลี่ยนเป็นสีนีออนม่วงเข้ากับธีม
+            dotPart.Shape = Enum.PartType.Ball
+            dotPart.Parent = pathFolder
+
+            if i < #waypoints then
+                local nextWaypoint = waypoints[i + 1]
+                local distance = (waypoint.Position - nextWaypoint.Position).Magnitude
+                local linePart = Instance.new("Part")
+                linePart.Size = Vector3.new(0.4, 0.2, distance)
+                linePart.CFrame = CFrame.new(waypoint.Position, nextWaypoint.Position) * CFrame.new(0, 0.2, -distance / 2)
+                linePart.Anchored = true
+                linePart.CanCollide = false
+                linePart.Material = Enum.Material.Neon
+                linePart.Color = Color3.fromRGB(170, 0, 255)
+                linePart.Parent = pathFolder
+            end
+        end
+
+        for _, waypoint in ipairs(waypoints) do
+            if not AutoWalkEnabled then break end
+            
+            humanoid.WalkSpeed = CustomWalkSpeed -- อัปเดตความเร็วต่อเนื่องกันหลุด
+            humanoid:MoveTo(waypoint.Position)
+
+            if waypoint.Action == Enum.PathWaypointAction.Jump then
+                humanoid.Jump = true
+            end
+
+            local startTime = tick()
+            while AutoWalkEnabled and rootPart and (Vector3.new(rootPart.Position.X, 0, rootPart.Position.Z) - Vector3.new(waypoint.Position.X, 0, waypoint.Position.Z)).Magnitude > 3 do
+                if tick() - startTime > 1 then
+                    humanoid.Jump = true
+                    humanoid:MoveTo(waypoint.Position)
+                    startTime = tick()
+                end
+                task.wait(0.1)
+            end
+        end
+
+        if pathFolder then pathFolder:Destroy() end
+    else
+        while AutoWalkEnabled and rootPart and (rootPart.Position - destinationPos).Magnitude > 5 do
+            humanoid.WalkSpeed = CustomWalkSpeed
+            humanoid:MoveTo(destinationPos)
+            if math.random(1, 10) == 1 then humanoid.Jump = true end
+            task.wait(0.2)
+        end
+    end
+end
+
+-- ====================================================================
+-- 👁️ ระบบ ESP UI ธีมดำ-ม่วง + ตัวเลขบอกระยะทาง
+-- ====================================================================
+local function createESPUI(targetPart)
+    if not targetPart or ActiveESPBoxes[targetPart] then return end
+    
+    local targetParentGui = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui")
+    
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "UranusESPBox"
+    billboard.Size = UDim2.new(0, 140, 0, 50)
+    billboard.StudsOffset = Vector3.new(0, 3, 0)
+    billboard.AlwaysOnTop = true
+    billboard.Adornee = targetPart
+    billboard.Parent = targetParentGui
+
+    local bgFrame = Instance.new("Frame", billboard)
+    bgFrame.Size = UDim2.new(1, 0, 1, 0)
+    bgFrame.BackgroundColor3 = Color3.fromRGB(18, 10, 25) -- โทนดำอมม่วงเข้ม
+    bgFrame.BorderSizePixel = 0
+    bgFrame.BackgroundTransparency = 0.2
+    Instance.new("UICorner", bgFrame).CornerRadius = UDim.new(0, 8)
+    
+    local stroke = Instance.new("UIStroke", bgFrame)
+    stroke.Color = Color3.fromRGB(180, 50, 255) -- ขอบสีม่วงเด่นชัด
+    stroke.Thickness = 2
+
+    local textLabel = Instance.new("TextLabel", bgFrame)
+    textLabel.Size = UDim2.new(1, 0, 1, 0)
+    textLabel.BackgroundTransparency = 1
+    textLabel.TextColor3 = Color3.fromRGB(240, 220, 255)
+    textLabel.TextSize = 13
+    textLabel.Font = Enum.Font.GothamBold
+    textLabel.TextWrapped = true
+
+    ActiveESPBoxes[targetPart] = billboard
+
+    task.spawn(function()
+        while billboard and billboard.Parent and targetPart and targetPart.Parent do
+            local character = LocalPlayer.Character
+            if character and character:FindFirstChild("HumanoidRootPart") then
+                local distance = math.floor((character.HumanoidRootPart.Position - targetPart.Position).Magnitude)
+                textLabel.Text = string.format("🎁 AIRDROP\n[ %d เมตร ]", distance)
+            end
+            task.wait(0.3)
+        end
+        if billboard then billboard:Destroy() end
+        ActiveESPBoxes[targetPart] = nil
+    end)
+end
+
+-- ====================================================================
+-- 🎨 Main Control UI (Theme: Dark Purple)
+-- ====================================================================
+task.defer(function()
+    local TargetParent = LocalPlayer:WaitForChild("PlayerGui")
+    
+    if TargetParent:FindFirstChild("UranusHubV17") then
+        TargetParent.UranusHubV17:Destroy()
+    end
+
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "UranusHubV17"
+    ScreenGui.Parent = TargetParent
+    ScreenGui.ResetOnSpawn = false
+
+    local MainFrame = Instance.new("Frame")
+    MainFrame.Size = UDim2.new(0, 340, 0, 420)
+    MainFrame.Position = UDim2.new(0.5, -170, 0.4, -210)
+    MainFrame.BackgroundColor3 = Color3.fromRGB(14, 10, 22) -- ดำอมม่วงเข้มสวยงาม
+    MainFrame.BorderSizePixel = 0
+    MainFrame.Active = true MainFrame.Draggable = true
+    MainFrame.Parent = ScreenGui
+
+    Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 14)
+    local UIStroke = Instance.new("UIStroke", MainFrame)
+    UIStroke.Color = Color3.fromRGB(160, 32, 240) UIStroke.Thickness = 2.5 -- เส้นขอบสีม่วงนีออน
+
+    local Title = Instance.new("TextLabel", MainFrame)
+    Title.Size = UDim2.new(1, 0, 0, 40)
+    Title.BackgroundTransparency = 1
+    Title.Text = "🪐 URANUS HUB • V17 PURPLE"
+    Title.TextColor3 = Color3.fromRGB(230, 200, 255) Title.TextSize = 18 Title.Font = Enum.Font.GothamBold
+
+    local StatusLabel = Instance.new("TextLabel", MainFrame)
+    StatusLabel.Size = UDim2.new(0, 300, 0, 35)
+    StatusLabel.Position = UDim2.new(0.5, -150, 0, 42)
+    StatusLabel.BackgroundColor3 = Color3.fromRGB(25, 15, 38)
+    StatusLabel.Text = "✨ Dark Purple Edition + Speed Control"
+    StatusLabel.TextColor3 = Color3.fromRGB(200, 100, 255) StatusLabel.TextSize = 10 StatusLabel.Font = Enum.Font.GothamSemibold
+    Instance.new("UICorner", StatusLabel).CornerRadius = UDim.new(0, 8)
+
+    -- ปุ่มเปิด-ปิด Discord Alert
+    local ToggleBtn = Instance.new("TextButton", MainFrame)
+    ToggleBtn.Size = UDim2.new(0, 300, 0, 36)
+    ToggleBtn.Position = UDim2.new(0.5, -150, 0, 85)
+    ToggleBtn.BackgroundColor3 = Color3.fromRGB(110, 30, 180)
+    ToggleBtn.Text = "🟢 Discord Alert: ENABLED"
+    ToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255) ToggleBtn.TextSize = 12 ToggleBtn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", ToggleBtn).CornerRadius = UDim.new(0, 8)
+
+    -- ปุ่มเปิด-ปิด ESP
+    local ESPBtn = Instance.new("TextButton", MainFrame)
+    ESPBtn.Size = UDim2.new(0, 300, 0, 36)
+    ESPBtn.Position = UDim2.new(0.5, -150, 0, 128)
+    ESPBtn.BackgroundColor3 = Color3.fromRGB(110, 30, 180)
+    ESPBtn.Text = "👁️ Black/Purple ESP: ENABLED"
+    ESPBtn.TextColor3 = Color3.fromRGB(255, 255, 255) ESPBtn.TextSize = 12 ESPBtn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", ESPBtn).CornerRadius = UDim.new(0, 8)
+
+    -- ช่องกรอกความเร็ว (TextBox)
+    local SpeedBox = Instance.new("TextBox", MainFrame)
+    SpeedBox.Size = UDim2.new(0, 300, 0, 36)
+    SpeedBox.Position = UDim2.new(0.5, -150, 0, 171)
+    SpeedBox.BackgroundColor3 = Color3.fromRGB(22, 12, 35)
+    SpeedBox.Text = "16" -- ค่าเริ่มต้น
+    SpeedBox.PlaceholderText = "พิมพ์ความเร็วที่ต้องการ (เช่น 25, 40)"
+    SpeedBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+    SpeedBox.TextSize = 12
+    SpeedBox.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", SpeedBox).CornerRadius = UDim.new(0, 8)
+    local SpeedStroke = Instance.new("UIStroke", SpeedBox)
+    SpeedStroke.Color = Color3.fromRGB(140, 50, 220)
+    SpeedStroke.Thickness = 1.5
+
+    -- ปุ่มเปิด-ปิด Auto-Walk
+    local AutoWalkBtn = Instance.new("TextButton", MainFrame)
+    AutoWalkBtn.Size = UDim2.new(0, 300, 0, 36)
+    AutoWalkBtn.Position = UDim2.new(0.5, -150, 0, 214)
+    AutoWalkBtn.BackgroundColor3 = Color3.fromRGB(192, 41, 43)
+    AutoWalkBtn.Text = "🤖 Auto-Walk + Blue Line: DISABLED"
+    AutoWalkBtn.TextColor3 = Color3.fromRGB(255, 255, 255) AutoWalkBtn.TextSize = 12 AutoWalkBtn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", AutoWalkBtn).CornerRadius = UDim.new(0, 8)
+
+    -- ปุ่มก๊อปปี้ลิงก์ Discord
+    local DiscordBtn = Instance.new("TextButton", MainFrame)
+    DiscordBtn.Size = UDim2.new(0, 300, 0, 36)
+    DiscordBtn.Position = UDim2.new(0.5, -150, 0, 257)
+    DiscordBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+    DiscordBtn.Text = "🔗 Copy Discord Invite"
+    DiscordBtn.TextColor3 = Color3.fromRGB(255, 255, 255) DiscordBtn.TextSize = 12 DiscordBtn.Font = Enum.Font.GothamBold
+    Instance.new("UICorner", DiscordBtn).CornerRadius = UDim.new(0, 8)
+
+    -- ปุ่มย่อ/ขยาย UI (ไอคอนลอยมุมจอ)
+    local ToggleIcon = Instance.new("TextButton")
+    ToggleIcon.Name = "UranusToggleIcon"
+    ToggleIcon.Size = UDim2.new(0, 50, 0, 50)
+    ToggleIcon.Position = UDim2.new(1, -70, 0, 20)
+    ToggleIcon.BackgroundColor3 = Color3.fromRGB(18, 10, 25)
+    ToggleIcon.Text = "🪐"
+    ToggleIcon.TextColor3 = Color3.fromRGB(230, 200, 255)
+    ToggleIcon.TextSize = 22
+    ToggleIcon.Parent = ScreenGui
+
+    local IconStroke = Instance.new("UIStroke", ToggleIcon)
+    IconStroke.Color = Color3.fromRGB(160, 32, 240)
+    IconStroke.Thickness = 1.5
+    Instance.new("UICorner", ToggleIcon).CornerRadius = UDim.new(0, 10)
+
+    local IsVisible = true
+    ToggleIcon.MouseButton1Click:Connect(function()
+        IsVisible = not IsVisible
+        MainFrame.Visible = IsVisible
+        ToggleIcon.Text = IsVisible and "🪐" or "💤"
+    end)
+    
+    ToggleBtn.MouseButton1Click:Connect(function()
+        NotificationEnabled = not NotificationEnabled
+        ToggleBtn.BackgroundColor3 = NotificationEnabled and Color3.fromRGB(110, 30, 180) or Color3.fromRGB(192, 41, 43)
+        ToggleBtn.Text = NotificationEnabled and "🟢 Discord Alert: ENABLED" or "🔴 Discord Alert: DISABLED"
+    end)
+
+    ESPBtn.MouseButton1Click:Connect(function()
+        ESPEnabled = not ESPEnabled
+        ESPBtn.BackgroundColor3 = ESPEnabled and Color3.fromRGB(110, 30, 180) or Color3.fromRGB(192, 41, 43)
+        ESPBtn.Text = ESPEnabled and "👁️ Black/Purple ESP: ENABLED" or "👁️ Black/Purple ESP: DISABLED"
+    end)
+
+    -- อัปเดตค่าความเร็วเมื่อผู้ใช้พิมพ์เปลี่ยนในกล่องข้อความ
+    SpeedBox.FocusLost:Connect(function()
+        local num = tonumber(SpeedBox.Text)
+        if num then
+            CustomWalkSpeed = math.clamp(num, 1, 200) -- จำกัดความเร็วไม่ให้เกิน 200 ป้องกันเกมเตะ
+            SpeedBox.Text = tostring(CustomWalkSpeed)
+            
+            -- อัปเดตความเร็วตัวละครทันทีถ้าตัวละครมีชีวิตอยู่
+            local char = LocalPlayer.Character
+            if char and char:FindFirstChildOfClass("Humanoid") then
+                char:FindFirstChildOfClass("Humanoid").WalkSpeed = CustomWalkSpeed
+            end
+        else
+            SpeedBox.Text = tostring(CustomWalkSpeed)
+        end
+    end)
+
+    AutoWalkBtn.MouseButton1Click:Connect(function()
+        AutoWalkEnabled = not AutoWalkEnabled
+        AutoWalkBtn.BackgroundColor3 = AutoWalkEnabled and Color3.fromRGB(110, 30, 180) or Color3.fromRGB(192, 41, 43)
+        AutoWalkBtn.Text = AutoWalkEnabled and "🤖 Auto-Walk + Blue Line: ENABLED" or "🤖 Auto-Walk + Blue Line: DISABLED"
+        
+        if not AutoWalkEnabled then
+            local oldFolder = Workspace:FindFirstChild("UranusPathFolder")
+            if oldFolder then oldFolder:Destroy() end
+        elseif AutoWalkEnabled and CurrentTargetPosition then
+            task.spawn(function()
+                moveToDestinationSmoothly(CurrentTargetPosition)
+            end)
+        end
+    end)
+
+    DiscordBtn.MouseButton1Click:Connect(function()
+        if setclipboard then setclipboard(DiscordInvite) DiscordBtn.Text = "✅ Copied Link!" else DiscordBtn.Text = "❌ Not Support" end
+        task.wait(2) DiscordBtn.Text = "🔗 Copy Discord Invite"
+    end)
+
+    _G.StrictVerifyAirdrop = function(rootModel)
+        if not rootModel or NotifiedAirdrops[rootModel] then return end
+        
+        local hasLegitName = false
+        local hasRedSmoke = false
+        local hasCrossMark = false
+        local targetPart = nil
+        
+        local modelName = string.lower(rootModel.Name)
+        if string.find(modelName, "airdrop") or string.find(modelName, "flare") or string.find(modelName, "signal") or string.find(modelName, "drop") then
+            hasLegitName = true
+        end
+        
+        pcall(function()
+            for _, child in pairs(rootModel:GetDescendants()) do
+                if child:IsA("BasePart") and not targetPart then
+                    targetPart = child
+                end
+                
+                if child:IsA("ParticleEmitter") or child:IsA("Smoke") then
+                    local childName = string.lower(child.Name)
+                    if string.find(childName, "red") or string.find(childName, "smoke") or string.find(childName, "flare") then
+                        hasRedSmoke = true
+                    elseif child:IsA("ParticleEmitter") and child.Color then
+                        local kp = child.Color.Keypoints[1]
+                        if kp and kp.Value.R > 0.7 and kp.Value.G < 0.4 then
+                            hasRedSmoke = true
+                        end
+                    end
+                end
+                
+                if child:IsA("Decal") or child:IsA("Texture") or child:IsA("BillboardGui") or child:IsA("BasePart") then
+                    local childName = string.lower(child.Name)
+                    if string.find(childName, "cross") or string.find(childName, "mark") or string.find(childName, "target") or string.find(childName, "x") then
+                        hasCrossMark = true
+                    end
+                end
+            end
+        end)
+        
+        if not targetPart and rootModel:IsA("BasePart") then
+            targetPart = rootModel
+        end
+
+        if hasLegitName and hasRedSmoke and hasCrossMark and targetPart then
+            NotifiedAirdrops[rootModel] = true
+            CurrentTargetPosition = targetPart.Position
+            
+            pcall(function()
+                StatusLabel.Text = "🎁 [DETECTED] Real Airdrop Arrived!"
+                StatusLabel.TextColor3 = Color3.fromRGB(255, 120, 0)
+            end)
+            
+            if ESPEnabled then
+                createESPUI(targetPart)
+            end
+
+            if AutoWalkEnabled then
+                task.spawn(function()
+                    moveToDestinationSmoothly(CurrentTargetPosition)
+                end)
+            end
+            
+            sendNotification("🚨 TRUE AIRDROP CONFIRMED 100% 🚨", true)
+            
+            task.delay(10, function()
+                pcall(function()
+                    StatusLabel.Text = "✨ Dark Purple Edition + Speed Control"
+                    StatusLabel.TextColor3 = Color3.fromRGB(200, 100, 255)
+                end)
+            end)
+        end
+    end
+end)
+
+game:GetService("Workspace").DescendantAdded:Connect(function(newDescendant)
+    if newDescendant:IsA("Model") or newDescendant:IsA("Folder") or newDescendant:IsA("BaseP
